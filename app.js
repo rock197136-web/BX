@@ -3366,7 +3366,8 @@ function updateCloudStatusUI(){
   const retry = document.getElementById('cloudStatusRetry');
   const rescue=document.getElementById('cloudRescue');
   const restore=document.getElementById('cloudRestore');
-  if(rescue)rescue.classList.toggle('hidden',!currentEventCode || currentRole!=='referee');
+  if(rescue)rescue.classList.toggle('hidden',!currentEventCode || currentRole!=='referee'
+    || !(cloudUnsynced || cloudConnectionState==='error' || cloudConnectionState==='stale' || navigator.onLine===false));
   if(restore){
     let available=false;
     try{available=!!localStorage.getItem(RESCUE_BACKUP_KEY);}catch{}
@@ -3790,7 +3791,9 @@ function backupAndGoOffline(){
         link.href=url;link.download='BX-rescue-'+Date.now()+'.json';
         document.body.appendChild(link);link.click();link.remove();
         setTimeout(()=>URL.revokeObjectURL(url),60000);
-        detachToOffline();
+        // The verified browser backup is already durable. Allow the optional
+        // file download to start before navigating away on mobile browsers.
+        setTimeout(detachToOffline,1200);
       }catch(e){
         showAlert('備份或切換未完成，已保留目前畫面。請確認瀏覽器允許儲存資料後再試。');
       }

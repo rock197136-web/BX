@@ -11,7 +11,7 @@ function storage(){const map=new Map();return {getItem:k=>map.get(k)||null,setIt
 function context(extra={}){
   let buttons,alerts=[],reloaded=0,left=0;
   const c={console,Date,Math,JSON,Set,Map,Promise,URL,Blob,
-    setTimeout:()=>1,clearTimeout:()=>{},
+    setTimeout:(fn,ms)=>{if(ms===1200)fn();return 1},clearTimeout:()=>{},
     currentEventCode:'test-event',currentRole:'referee',cloudWritesPaused:false,
     cloudWriteError:null,cloudWriteErrorAt:null,cloudConnectionError:null,cloudUnsynced:false,
     cloudRetryTimer:null,cloudNameSaveTimer:null,cloudNeedsFullReplace:false,

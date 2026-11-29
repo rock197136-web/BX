@@ -359,11 +359,12 @@
             if(!eventId)return;
             const coll=collection(db,'events',eventId,'matches');
             const existing=await getDocs(coll);
+            const existingById=new Map(existing.docs.map(d=>[d.id,d]));
             const nextIds=new Set(matchArray.map(m=>String(m.id)));
             const removed=existing.docs.filter(d=>!nextIds.has(d.id));
             const operations=[...removed.map(d=>({remove:d.ref})),
               ...matchArray.filter(m=>{
-                const previous=existing.docs.find(d=>d.id===String(m.id));
+                const previous=existingById.get(String(m.id));
                 return !previous || matchSignature(previous.data())!==matchSignature(m);
               }).map(m=>({ref:doc(coll,String(m.id)),value:m}))];
             // Do not leave an oversized bracket half-replaced.
