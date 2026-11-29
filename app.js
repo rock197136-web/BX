@@ -796,6 +796,29 @@ let cloudNeedsFullReplace = false;
 let cloudReplaceRevision = 0;
 let cloudRetryDelay = 3000;
 let cloudUnsynced = false;
+let cloudWriteError = null;
+let cloudWriteErrorAt = null;
+let cloudWritesPaused = false;
+let lastCloudRetryAt = 0;
+const RESCUE_BACKUP_KEY = 'beyblade-x-rescue-backup-v1';
+function recordCloudWriteError(error){
+  cloudWriteError={code:String(error?.code || 'unknown')};
+  cloudWriteErrorAt=Date.now();
+  cloudUnsynced=true;
+  cloudWritesPaused=['resource-exhausted','permission-denied','bx-too-many-matches']
+    .some(code=>cloudWriteError.code.endsWith(code));
+  if(cloudWritesPaused){clearTimeout(cloudRetryTimer);cloudRetryTimer=null;}
+  updateCloudStatusUI();
+}
+function pruneUnchangedDirtyMatches(){
+  for(const m of state.matches){
+    // Compare with the edit base, not a newer remote snapshot.
+    if(dirtyMatchIds.has(m.id) && cloudMatchBase.get(m.id)===editBase.get(m.id)
+      && matchSignature(m)===editBase.get(m.id)){
+      dirtyMatchIds.delete(m.id);editBase.delete(m.id);
+    }
+  }
+}
 let cloudMetaBase = null;
 let cloudMetaPending = null;
 function stableCloudValue(value){
@@ -1008,6 +1031,8 @@ async function pushToCloudOnce(){
   if(!(window.cloudSync && window.cloudSync.ready && currentEventCode)) return false;
   const eventId=currentEventCode;
   const fullReplace = cloudNeedsFullReplace;
+  if(cloudWritesPaused)return false;
+  if(!fullReplace)pruneUnchangedDirtyMatches();
   const replaceRevision = cloudReplaceRevision;
   const outbound = fullReplace ? state.matches : state.matches.filter(m=>dirtyMatchIds.has(m.id));
   const toPush=JSON.parse(JSON.stringify(outbound));
@@ -1049,6 +1074,7 @@ async function pushToCloudOnce(){
     if(fullReplace && cloudReplaceRevision===replaceRevision)cloudNeedsFullReplace = false;
     if(cloudRetryTimer){ clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
     cloudRetryDelay=3000;
+    cloudWriteError=null;cloudWriteErrorAt=null;
     cloudUnsynced=dirtyMatchIds.size>0 || cloudNeedsFullReplace;
     updateCloudStatusUI();
     return true;
@@ -1078,14 +1104,13 @@ async function pushToCloudOnce(){
     }
     if(eventId!==currentEventCode)return false;
     console.error('雲端同步失敗（本機資料仍完整保存）', e);
-    cloudUnsynced=true;
-    updateCloudStatusUI();
-    if(e.code==='resource-exhausted' || e.code==='permission-denied' || e.code==='bx-too-many-matches')return false;
+    recordCloudWriteError(e);
+    if(cloudWritesPaused)return false;
     if(!cloudRetryTimer){
       cloudRetryTimer = setTimeout(() => {
         cloudRetryTimer = null;
         pushToCloud();
-      }, cloudRetryDelay);
+      }, Math.round(cloudRetryDelay*(0.75+Math.random()*0.5)));
       cloudRetryDelay=Math.min(60000,cloudRetryDelay*2);
     }
     return false;
@@ -3241,8 +3266,15 @@ function onCloudConnectionStatus({phase,error,lastServerAt}){
 function retryCloudConnection(){
   if(!currentEventCode || !window.cloudSync?.ready)return;
   if(navigator.onLine===false){showToast('目前沒有網路，請連線後重試');return;}
-  onCloudConnectionStatus({phase:'connecting'});
-  window.cloudSync.retry();
+  if(Date.now()-lastCloudRetryAt<5000){showToast('請稍候再重試');return;}
+  lastCloudRetryAt=Date.now();
+  cloudWritesPaused=false;
+  clearTimeout(cloudRetryTimer);cloudRetryTimer=null;
+  // Failed writes do not require restarting healthy bracket listeners.
+  if(cloudConnectionState!=='connected'){
+    onCloudConnectionStatus({phase:'connecting'});
+    window.cloudSync.retry();
+  }
   if(cloudUnsynced && currentRole==='referee')void pushToCloud();
 }
 window.addEventListener('offline',updateCloudStatusUI);
@@ -3263,6 +3295,11 @@ function initCloud(){
     document.getElementById('cloudNotConfigured').classList.add('hidden');
     document.getElementById('cloudConfigured').classList.remove('hidden');
 
+    if(sessionStorage.getItem('bx-rescue-offline')==='1'){
+      updateCloudStatusUI();
+      showToast('單機救援模式：後續比分僅保留在這台裝置');
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const urlCode = (params.get('code') || '').trim().toUpperCase();
     if(isValidEventCode(urlCode)){
@@ -3327,12 +3364,21 @@ function updateCloudStatusUI(){
   const dot = document.getElementById('cloudDot');
   const text = document.getElementById('cloudStatusText');
   const retry = document.getElementById('cloudStatusRetry');
+  const rescue=document.getElementById('cloudRescue');
+  const restore=document.getElementById('cloudRestore');
+  if(rescue)rescue.classList.toggle('hidden',!currentEventCode || currentRole!=='referee');
+  if(restore){
+    let available=false;
+    try{available=!!localStorage.getItem(RESCUE_BACKUP_KEY);}catch{}
+    restore.classList.toggle('hidden',!!currentEventCode || !available);
+  }
   if(!dot || !text) return;
   const configured=window.cloudSync?.isConfigured();
   const minute=lastCloudServerAt ? Math.floor(lastCloudServerAt/60000) : null;
   const statusKey=JSON.stringify([
     configured,currentEventCode,currentRole,currentViewerCode,shareRefCode,navigator.onLine,
-    cloudConnectionState,cloudConnectionError?.code,cloudUnsynced,cloudSaveQueued>0,minute
+    cloudConnectionState,cloudConnectionError?.code,cloudWriteError?.code,cloudWriteErrorAt,
+    dirtyMatchIds.size,cloudNeedsFullReplace,cloudUnsynced,cloudSaveQueued>0,minute
   ]);
   if(statusKey===lastCloudStatusKey)return;
   lastCloudStatusKey=statusKey;
@@ -3362,6 +3408,16 @@ function updateCloudStatusUI(){
     else if(cloudConnectionState!=='connected')label='同步中…';
     const lastLabel=(lastCloudServerAt || failed || offline || stale) ? `<span class="cloud-last-check">上次確認 ${last}</span>` : '';
     text.innerHTML=`${label}・<span class="cloud-role">${roleIcon}${role}</span>　代碼 ${escapeHtml(shown)}${lastLabel}`;
+    const diagnostic=cloudWriteError || cloudConnectionError;
+    const details=[];
+    if(currentRole==='referee' && cloudUnsynced){
+      details.push(cloudNeedsFullReplace?'整份賽程待同步':`待同步 ${dirtyMatchIds.size} 場；賽事設定待確認`);
+    }
+    if(diagnostic?.code){
+      details.push('錯誤：'+String(diagnostic.code));
+      if(cloudWriteErrorAt)details.push(new Date(cloudWriteErrorAt).toLocaleTimeString('zh-TW'));
+    }
+    if(details.length)text.innerHTML+=`<span class="cloud-last-check">${escapeHtml(details.join('・'))}</span>`;
     text.title=`伺服器最後確認：${last}`;
     if(retry && (failed || offline || stale))retry.classList.remove('hidden');
   } else {
@@ -3685,6 +3741,8 @@ async function handleJoinEvent(){
 }
 
 function joinCloudEvent(refCode, role, viewerCode){
+  if(currentEventCode!==refCode){cloudWriteError=null;cloudWriteErrorAt=null;cloudWritesPaused=false;}
+  sessionStorage.removeItem('bx-rescue-offline');
   if(currentEventCode!==refCode){clearDrawMeter();dirtyMatchIds.clear();editBase.clear();cloudMatchBase.clear();cloudMetaBase=null;cloudMetaPending=null;cloudUnsynced=false;cloudRetryDelay=3000;cloudNeedsFullReplace=false;clearTimeout(cloudRetryTimer);cloudRetryTimer=null;metaInitialized=false;lastAppliedShuffleAt=null;lastCloudServerAt=null;lastCloudPanelSignature=undefined;}
   shareRefCode=refCode;loadedCodeRevision=0;
   currentEventCode = refCode;
@@ -3705,6 +3763,71 @@ function applyRoleUI(){
     }
   }
   renderAll();
+}
+
+// A verified persistent backup is required before bypassing cloud saves.
+// Reloading discards the old page's queued callbacks; an already submitted
+// server write cannot be recalled and must be reconciled before rejoining.
+function backupAndGoOffline(){
+  if(!currentEventCode || currentRole!=='referee')return;
+  document.getElementById('cloudModal').classList.remove('show');
+  showModal('會保存這台裝置的完整賽程並下載備份，重新載入後以單機繼續。其他裝置不會收到後續比分；已送出的雲端操作可能已生效，恢復連網前請核對賽果。',[
+    {label:'取消',className:'btn-dark',action:()=>{}},
+    {label:'備份後切換單機',className:'btn-primary',action:()=>{
+      try{
+        const snapshot=JSON.stringify({
+          version:1,savedAt:new Date().toISOString(),eventId:currentEventCode,
+          pendingMatchIds:[...dirtyMatchIds],fullReplace:cloudNeedsFullReplace,
+          error:cloudWriteError || {code:cloudConnectionError?.code || null},
+          state,refereePanels
+        });
+        localStorage.setItem(RESCUE_BACKUP_KEY,snapshot);
+        if(localStorage.getItem(RESCUE_BACKUP_KEY)!==snapshot)throw new Error('backup-verification');
+        sessionStorage.setItem(STORAGE_KEY,JSON.stringify(state));
+        sessionStorage.setItem(PANELS_KEY,JSON.stringify(refereePanels));
+        const url=URL.createObjectURL(new Blob([snapshot],{type:'application/json'}));
+        const link=document.createElement('a');
+        link.href=url;link.download='BX-rescue-'+Date.now()+'.json';
+        document.body.appendChild(link);link.click();link.remove();
+        setTimeout(()=>URL.revokeObjectURL(url),60000);
+        detachToOffline();
+      }catch(e){
+        showAlert('備份或切換未完成，已保留目前畫面。請確認瀏覽器允許儲存資料後再試。');
+      }
+    }}
+  ],'備份與單機救援');
+}
+function detachToOffline(){
+  const url=new URL(window.location.href);
+  url.searchParams.delete('code');
+  window.history.replaceState({},'',url.toString());
+  sessionStorage.setItem('bx-rescue-offline','1');
+  sessionStorage.removeItem(EVENT_CODE_KEY);
+  sessionStorage.removeItem(EVENT_ROLE_KEY);
+  sessionStorage.removeItem(EVENT_VIEWER_KEY);
+  currentEventCode=null;
+  clearTimeout(cloudRetryTimer);clearTimeout(cloudNameSaveTimer);
+  window.cloudSync?.leave?.();
+  window.location.reload();
+}
+function restoreRescueBackup(){
+  if(currentEventCode)return;
+  let backup;
+  try{
+    backup=JSON.parse(localStorage.getItem(RESCUE_BACKUP_KEY));
+    if(backup?.version!==1 || !backup.state?.tournament || !Array.isArray(backup.state.matches)
+      || !Array.isArray(backup.state.players))throw new Error('invalid');
+  }catch{showAlert('找不到可還原的救援備份');return;}
+  showModal('將以最近一次救援備份取代這台裝置目前的單機賽程。備份時間：'+backup.savedAt,[
+    {label:'取消',className:'btn-dark',action:()=>{}},
+    {label:'還原為單機賽程',className:'btn-primary',action:()=>{
+      try{
+        sessionStorage.setItem(STORAGE_KEY,JSON.stringify(backup.state));
+        sessionStorage.setItem(PANELS_KEY,JSON.stringify(backup.refereePanels || []));
+        detachToOffline();
+      }catch{showAlert('還原失敗，請確認瀏覽器允許儲存資料');}
+    }}
+  ],'還原救援備份');
 }
 
 function leaveCloudEvent(){
@@ -7281,6 +7404,7 @@ async function pushPanelsToCloud(){
   if(applyingRemote) return;
   if(currentRole === 'viewer') return;
   if(!(window.cloudSync && window.cloudSync.ready && currentEventCode)) return;
+  if(matchSignature(refereePanels)===lastCloudPanelSignature)return;
   try{
     await window.cloudSync.pushMeta({ refereePanels });
   }catch(e){
@@ -8436,3 +8560,4 @@ function escapeHtml(text){
 function escapeAttr(text){
   return String(text ?? '').replace(/"/g,'&quot;');
 }
+
