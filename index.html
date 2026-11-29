@@ -325,7 +325,7 @@
 
           async pushMeta(metaData){
             if(currentRole!=='referee')throw Object.assign(new Error('read-only'),{code:'permission-denied'});
-            if(!currentCode) return;
+            if(!currentCode)throw Object.assign(new Error('no active connection'),{code:'unavailable'});
             await setDoc(doc(db, 'events', currentCode), { ...metaData, updatedAt: serverTimestamp() }, { merge:true });
           },
 
@@ -359,10 +359,14 @@
             if(!eventId)return;
             const coll=collection(db,'events',eventId,'matches');
             const existing=await getDocs(coll);
+            const existingById=new Map(existing.docs.map(d=>[d.id,d]));
             const nextIds=new Set(matchArray.map(m=>String(m.id)));
             const removed=existing.docs.filter(d=>!nextIds.has(d.id));
             const operations=[...removed.map(d=>({remove:d.ref})),
-              ...matchArray.map(m=>({ref:doc(coll,String(m.id)),value:m}))];
+              ...matchArray.filter(m=>{
+                const previous=existingById.get(String(m.id));
+                return !previous || matchSignature(previous.data())!==matchSignature(m);
+              }).map(m=>({ref:doc(coll,String(m.id)),value:m}))];
             // Do not leave an oversized bracket half-replaced.
             if(operations.length>500)throw Object.assign(new Error('賽程超過單次更新上限'),{code:'bx-too-many-matches'});
             if(!operations.length)return;
@@ -571,6 +575,8 @@
       <span class="cloud-dot" id="cloudDot"></span>
       <span id="cloudStatusText" role="status" aria-live="polite">尚未連線</span>
       <button class="cloud-status-retry hidden" id="cloudStatusRetry" type="button" onclick="retryCloudConnection()">重試同步</button>
+      <button class="cloud-status-retry hidden" id="cloudRescue" type="button" onclick="backupAndGoOffline()">備份後切換單機</button>
+      <button class="cloud-status-retry hidden" id="cloudRestore" type="button" onclick="restoreRescueBackup()">還原救援備份</button>
       <div class="cloud-status-actions">
         <button class="cloud-status-btn" onclick="openCloudModal()"><span id="cloudStatusIcon" class="btn-icon-slot"></span> 賽事同步設定</button>
         <span class="cloud-status-hint">若要連網同步使用，請先到此設定。</span>
@@ -1411,7 +1417,7 @@
 </div>
 
 
-<script src="app.js?v=3.45.22"></script>
+<script src="app.js?v=3.45.23"></script>
 
 
 <dialog id="bxManual" aria-labelledby="bxGuideTitle">
@@ -1529,3 +1535,4 @@ document.getElementById('cloudModal').addEventListener('keydown',e=>{
 </script>
 </body>
 </html>
+
