@@ -8133,11 +8133,14 @@ function openUpdateNotes(){
   const message = document.getElementById('customModalMessage');
   message.innerHTML = `
     <div class="update-notes">
-      <div class="update-notes-date">更新日期 2026/11/22</div>
+      <div class="update-notes-date">更新日期 2026/11/30</div>
       <section class="update-notes-section">
         <h4 class="update-notes-heading">近期改動</h4>
         <ul class="update-notes-list">
-          <li>選手模式對戰樹移除場次數字，微調對戰卡亮度提升辨識度；上方即將上場提示維持顯示。</li>
+          <li>優化雲端同步，減少重複讀取與未變更資料的寫入，保留完整賽程與即時比分。</li>
+          <li>同步異常顯示錯誤代碼與待同步場次，改善重試與連線恢復流程。</li>
+          <li>新增「備份後切換單機」及救援備份還原，雲端異常時仍可繼續操作賽事。</li>
+          <li>頒獎區採用新版高低排版，放大冠軍姓名，提升名次辨識度。</li>
         </ul>
       </section>
     </div>`;
